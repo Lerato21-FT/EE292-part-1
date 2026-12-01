@@ -51,9 +51,6 @@ through a rebuild, so a code change needs `make up`. Uploads live only in
 the container's memory-backed `/tmp`, so they vanish on restart.
 
 Known limits of these boundaries:
-- Model knowledge still crosses boundary 1 twice: `app.js` repeats the
-  starting-field range and the equations. That is the staged geometry task
-  in `TASKS.md`.
 - There is one active dataset for the whole app, not one per user or tab.
   Two tabs that upload different folders replace each other's data.
 
@@ -119,6 +116,20 @@ Makefile  README.md  ARCHITECTURE.md  AGENTS.md  CLAUDE.md
   fits. The frontend receives complete data and fit curves from the API.
   `summarize_analysis` turns the finished result into the `summary`
   sentences, so every judgement on the page comes from the backend.
+- Each measurement geometry is one `GeometryModel` record in `GEOMETRIES`
+  (`pipeline.py`). It holds the fitter, the model curve, the parameter
+  bounds, the default and allowed starting field, whether a linewidth seed is
+  used, the equation (plain text, MathML and plot markup), the labels, the
+  model-scope notes and the resonance-sign rule. The pipeline looks the
+  record up once per request instead of branching on the geometry, and the
+  fitters read the same bound constants the records publish. Adding a
+  geometry, such as a tilted field, means adding one record and its key to
+  `Geometry` in `models.py`.
+- `GET /api/geometries` publishes the display fields of every record, and
+  each analysis carries its record as `geometry_info`. `app.js` only shows
+  them: it holds no ranges, defaults, equations or labels per geometry.
+  `tests/test_geometry.py` checks that every record is complete and that the
+  API returns it.
 - Analysis accepts request-scoped `excluded_measurement_ids`, validated for
   length, uniqueness and membership in the active dataset. Both aggregate
   fits use the same included subset; damping uses its refitted g factor.
@@ -162,7 +173,9 @@ Makefile  README.md  ARCHITECTURE.md  AGENTS.md  CLAUDE.md
 
 ## Browser
 
-- Geometry controls select upload/analysis API settings. Switching to a
+- Geometry controls select upload/analysis API settings. The page loads
+  `/api/geometries` at start-up and takes each geometry's starting-field
+  range, defaults, heading and labels from it. Switching to a
   different geometry requires a matching folder; old plots are hidden until
   measurements for that geometry are loaded.
 - All scientific points, parameters and curves come from the API.

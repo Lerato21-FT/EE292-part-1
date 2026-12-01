@@ -8,6 +8,7 @@ import math
 import re
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
@@ -28,6 +29,17 @@ MODULATION_PATTERN = re.compile(r"(\d+(?:\.\d+)?)OeRMS", re.IGNORECASE)
 DEFAULT_IN_PLANE_FIELD_T = 0.9
 DEFAULT_OUT_OF_PLANE_FIELD_T = -0.4
 DEFAULT_OUT_OF_PLANE_LINEWIDTH_PP_OE = 10.0
+
+# Widest Kittel parameter ranges, (lower, upper). The fitters read these, and the geometry
+# records below publish them; a fitter may narrow a range from the data (in-plane B4 must
+# keep Bres + B4 > 0; out-of-plane Beff,⊥ must stay below the smallest resonance field).
+G_FACTOR_RANGE = (1.0, 4.0)
+IN_PLANE_EFFECTIVE_FIELD_RANGE_T = (1e-5, 2.0)
+IN_PLANE_FOURFOLD_FIELD_RANGE_T = (-0.5, 0.5)
+OUT_OF_PLANE_EFFECTIVE_FIELD_RANGE_T = (-2.0, 2.0)
+# Allowed starting values for Beff,⊥, which seed the Kittel fit.
+IN_PLANE_SEED_RANGE_T = (0.0, 2.0)
+OUT_OF_PLANE_SEED_RANGE_T = (-2.0, 2.0)
 # Resonance fits explaining less than 98 % of the signal variance are flagged for inspection.
 # The threshold and its reasoning are recorded in PROMPT.md.
 RESONANCE_R_SQUARED_THRESHOLD = 0.98
@@ -259,25 +271,31 @@ def fit_kittel(
         raise ValueError("Resonance field and frequency arrays must have equal length.")
     if field.size < 4 or not np.all(np.isfinite(field)) or not np.all(np.isfinite(frequency)):
         raise ValueError("Kittel fitting needs at least four finite resonance points.")
-    if not 0.0 <= initial_perpendicular_field_t <= 2.0:
-        raise ValueError("Initial perpendicular field must be between 0 and 2 T.")
+    seed_min, seed_max = IN_PLANE_SEED_RANGE_T
+    if not seed_min <= initial_perpendicular_field_t <= seed_max:
+        raise ValueError(
+            f"Initial perpendicular field must be between {seed_min:g} and {seed_max:g} T."
+        )
     if np.any(frequency <= 0):
         raise ValueError("Resonance frequencies must be positive.")
     if np.any(field <= 0):
         raise ValueError("The in-plane Kittel model requires positive resonance fields.")
 
-    minimum_fourfold_field = max(-0.5, -float(np.min(field)) + 1e-7)
-    if minimum_fourfold_field >= 0.5:
+    fourfold_min, fourfold_max = IN_PLANE_FOURFOLD_FIELD_RANGE_T
+    minimum_fourfold_field = max(fourfold_min, -float(np.min(field)) + 1e-7)
+    if minimum_fourfold_field >= fourfold_max:
         raise ValueError("Measured resonance fields do not support the fourfold fit range.")
-    lower = [1.0, 1e-5, minimum_fourfold_field]
-    upper = [4.0, 2.0, 0.5]
-    initial_fourfold = min(max(0.0, minimum_fourfold_field + 1e-6), 0.499)
+    field_min, field_max = IN_PLANE_EFFECTIVE_FIELD_RANGE_T
+    lower = [G_FACTOR_RANGE[0], field_min, minimum_fourfold_field]
+    upper = [G_FACTOR_RANGE[1], field_max, fourfold_max]
+    initial_fourfold = min(max(0.0, minimum_fourfold_field + 1e-6), fourfold_max - 0.001)
+    initial_field = min(max(initial_perpendicular_field_t, 1e-4), field_max - 0.001)
     try:
         parameters, covariance = curve_fit(
             _kittel_frequency,
             field,
             frequency,
-            p0=[2.0, min(max(initial_perpendicular_field_t, 1e-4), 1.999), initial_fourfold],
+            p0=[2.0, initial_field, initial_fourfold],
             bounds=(lower, upper),
             maxfev=50_000,
         )
@@ -336,16 +354,21 @@ def fit_out_of_plane_kittel(
         raise ValueError("Use nonnegative resonance fields and positive frequencies.")
     if np.unique(field).size < 2:
         raise ValueError("Out-of-plane fitting needs distinct resonance fields.")
+    seed_min, seed_max = OUT_OF_PLANE_SEED_RANGE_T
     if (
         not math.isfinite(initial_perpendicular_field_t)
-        or not -2 <= initial_perpendicular_field_t <= 2
+        or not seed_min <= initial_perpendicular_field_t <= seed_max
     ):
-        raise ValueError("Initial effective perpendicular field must be between −2 and 2 T.")
-    upper_field = min(2.0, float(np.min(field)) - 1e-8)
+        raise ValueError(
+            "Initial effective perpendicular field must be between "
+            f"{_signed(seed_min)} and {_signed(seed_max)} T."
+        )
+    field_min, field_max = OUT_OF_PLANE_EFFECTIVE_FIELD_RANGE_T
+    upper_field = min(field_max, float(np.min(field)) - 1e-8)
     initial_field = min(initial_perpendicular_field_t, upper_field - 1e-8)
-    initial_field = max(-2 + 1e-8, initial_field)
-    lower = [1.0, -2.0]
-    upper = [4.0, upper_field]
+    initial_field = max(field_min + 1e-8, initial_field)
+    lower = [G_FACTOR_RANGE[0], field_min]
+    upper = [G_FACTOR_RANGE[1], upper_field]
     try:
         parameters, covariance = curve_fit(
             _out_of_plane_frequency,
@@ -526,28 +549,244 @@ def _read_measurement(directory: Path, filename: str) -> Measurement:
     )
 
 
+def _signed(value: float) -> str:
+    """Format a number for display with a typographic minus sign."""
+    return f"{value:g}".replace("-", "−")
+
+
+def _mi(name: str) -> str:
+    return f"<mi>{name}</mi>"
+
+
+def _msub(base: str, index: str) -> str:
+    return f"<msub>{base}<mtext>{index}</mtext></msub>"
+
+
+def _mathml_field(index: str) -> str:
+    return _msub(_mi("B"), index)
+
+
+_MATHML_PREFACTOR = f"<mfrac><mrow>{_mi('g')}{_msub(_mi('μ'), 'B')}</mrow>{_mi('h')}</mfrac>"
+_LINEWIDTH_SCOPE = (
+    "Peak-to-peak linewidth.",
+    "ΔHpp is the width of the fitted derivative Lorentzian; strong field modulation broadens it.",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterBound:
+    """Widest allowed range of one Kittel parameter."""
+
+    name: str
+    lower: float
+    upper: float
+    unit: str
+
+
+@dataclass(frozen=True, slots=True)
+class GeometryModel:
+    """Everything that differs between measurement geometries, in one place.
+
+    The pipeline looks up one record per request instead of branching on the geometry,
+    and the API publishes the display fields so the page holds no model knowledge.
+    Adding a geometry means adding one record to GEOMETRIES (and its key to `Geometry`).
+    """
+
+    key: Geometry
+    name: str
+    heading: str
+    model_label: str
+    default_initial_perpendicular_field_t: float
+    min_initial_perpendicular_field_t: float
+    max_initial_perpendicular_field_t: float
+    uses_linewidth_seed: bool
+    default_initial_linewidth_pp_oe: float | None
+    parameter_bounds: tuple[ParameterBound, ...]
+    equation: str
+    equation_mathml: str
+    plot_equation_html: str
+    fourfold_note: str
+    model_scope: tuple[tuple[str, str], ...]
+    fit: Callable[[list[float], list[float], float], KittelFit]
+    frequency: Callable[[np.ndarray, KittelFit], np.ndarray]
+    accepts_resonance_oe: Callable[[float], bool]
+    resonance_requirement: str
+    rejected_resonance_label: str
+    rejected_resonance_remedy: str
+
+
+GEOMETRIES: dict[str, GeometryModel] = {
+    "in_plane": GeometryModel(
+        key="in_plane",
+        name="in-plane",
+        heading="IN-PLANE GEOMETRY",
+        model_label="ALIGNED-AXIS KITTEL MODEL",
+        default_initial_perpendicular_field_t=DEFAULT_IN_PLANE_FIELD_T,
+        min_initial_perpendicular_field_t=IN_PLANE_SEED_RANGE_T[0],
+        max_initial_perpendicular_field_t=IN_PLANE_SEED_RANGE_T[1],
+        uses_linewidth_seed=False,
+        default_initial_linewidth_pp_oe=None,
+        parameter_bounds=(
+            ParameterBound("g_factor", *G_FACTOR_RANGE, ""),
+            ParameterBound(
+                "effective_perpendicular_field_t", *IN_PLANE_EFFECTIVE_FIELD_RANGE_T, "T"
+            ),
+            ParameterBound("fourfold_field_t", *IN_PLANE_FOURFOLD_FIELD_RANGE_T, "T"),
+        ),
+        equation="f = (g μB/h) √[(Bres + B4)(Bres + B4 + Beff,⊥)]",
+        equation_mathml=(
+            f'<math display="block">{_mi("f")}<mo>=</mo>{_MATHML_PREFACTOR}<msqrt><mrow>'
+            f"<mo>(</mo>{_mathml_field('res')}<mo>+</mo>{_mathml_field('4')}<mo>)</mo>"
+            f"<mo>(</mo>{_mathml_field('res')}<mo>+</mo>{_mathml_field('4')}<mo>+</mo>"
+            f"{_mathml_field('eff,⊥')}<mo>)</mo></mrow></msqrt></math>"
+        ),
+        plot_equation_html=(
+            "f = (g μ<sub>B</sub>/h) √[(B<sub>res</sub> + B<sub>4</sub>)<br>"
+            "× (B<sub>res</sub> + B<sub>4</sub> + B<sub>eff,⊥</sub>)]"
+        ),
+        fourfold_note="Aligned-axis contribution, φ = 0°",
+        model_scope=(
+            (
+                "Aligned axis.",
+                "The field lies along the 0° in-plane axis. One azimuth cannot establish "
+                "four-fold angular symmetry, so B4 is the contribution along this axis only.",
+            ),
+            (
+                "Effective field, not Ku.",
+                "Beff,⊥ = μ₀Ms − μ₀H₂⊥ combines demagnetization and anisotropy. Separating Ku "
+                "needs an independent Ms.",
+            ),
+            (
+                "Beff,⊥ > 0 by assumption.",
+                "The same curve is also fitted by a mirror solution with Beff,⊥ < 0. The app "
+                "warns when the data cannot rule it out.",
+            ),
+            _LINEWIDTH_SCOPE,
+        ),
+        fit=fit_kittel,
+        frequency=lambda field_t, fit: _kittel_frequency(
+            field_t, fit.g_factor, fit.effective_perpendicular_field_t, fit.fourfold_field_t
+        ),
+        accepts_resonance_oe=lambda field_oe: field_oe > 0,
+        resonance_requirement="The in-plane Kittel model requires positive resonance fields.",
+        rejected_resonance_label="Zero or negative fitted resonances",
+        rejected_resonance_remedy=(
+            "Inspect these raw sweeps and exclude the affected datasets to fit the remaining "
+            "points."
+        ),
+    ),
+    "out_of_plane": GeometryModel(
+        key="out_of_plane",
+        name="out-of-plane",
+        heading="OUT-OF-PLANE GEOMETRY",
+        model_label="PERPENDICULAR KITTEL MODEL",
+        default_initial_perpendicular_field_t=DEFAULT_OUT_OF_PLANE_FIELD_T,
+        min_initial_perpendicular_field_t=OUT_OF_PLANE_SEED_RANGE_T[0],
+        max_initial_perpendicular_field_t=OUT_OF_PLANE_SEED_RANGE_T[1],
+        uses_linewidth_seed=True,
+        default_initial_linewidth_pp_oe=DEFAULT_OUT_OF_PLANE_LINEWIDTH_PP_OE,
+        parameter_bounds=(
+            ParameterBound("g_factor", *G_FACTOR_RANGE, ""),
+            ParameterBound(
+                "effective_perpendicular_field_t", *OUT_OF_PLANE_EFFECTIVE_FIELD_RANGE_T, "T"
+            ),
+        ),
+        equation="f = (g μB/h) (Bres − Beff,⊥)",
+        equation_mathml=(
+            f'<math display="block">{_mi("f")}<mo>=</mo>{_MATHML_PREFACTOR}<mo>(</mo>'
+            f"{_mathml_field('res')}<mo>−</mo>{_mathml_field('eff,⊥')}<mo>)</mo></math>"
+        ),
+        plot_equation_html="f = (g μ<sub>B</sub>/h)(B<sub>res</sub> − B<sub>eff,⊥</sub>)",
+        fourfold_note="Not fitted in perpendicular geometry",
+        model_scope=(
+            (
+                "Saturated film.",
+                "The magnetization is assumed parallel to a nonnegative field normal to the film.",
+            ),
+            (
+                "Signed effective field, not Ku.",
+                "Beff,⊥ = μ₀Ms − μ₀H₂⊥; a negative value means perpendicular anisotropy exceeds "
+                "the demagnetizing field.",
+            ),
+            ("No four-fold term.", "No in-plane B4 is inferred in this geometry."),
+            (
+                "Starting values only.",
+                f"{_signed(DEFAULT_OUT_OF_PLANE_FIELD_T)} T and "
+                f"{DEFAULT_OUT_OF_PLANE_LINEWIDTH_PP_OE:g} Oe seed the fits; the measured sweeps "
+                "determine the results.",
+            ),
+            _LINEWIDTH_SCOPE,
+        ),
+        fit=fit_out_of_plane_kittel,
+        frequency=lambda field_t, fit: _out_of_plane_frequency(
+            field_t, fit.g_factor, fit.effective_perpendicular_field_t
+        ),
+        accepts_resonance_oe=lambda field_oe: field_oe >= 0,
+        resonance_requirement=(
+            "The current perpendicular model requires nonnegative resonance fields."
+        ),
+        rejected_resonance_label="Negative fitted resonances",
+        rejected_resonance_remedy=(
+            "Inspect these raw sweeps and exclude the affected datasets to fit the remaining "
+            "positive-branch points."
+        ),
+    ),
+}
+
+
+def geometry_info(geometry: Geometry) -> dict[str, object]:
+    """Return the display fields of one geometry record, shaped like `GeometryInfo`."""
+    record = GEOMETRIES[geometry]
+    return {
+        "geometry": record.key,
+        "name": record.name,
+        "heading": record.heading,
+        "model_label": record.model_label,
+        "default_initial_perpendicular_field_t": record.default_initial_perpendicular_field_t,
+        "min_initial_perpendicular_field_t": record.min_initial_perpendicular_field_t,
+        "max_initial_perpendicular_field_t": record.max_initial_perpendicular_field_t,
+        "uses_linewidth_seed": record.uses_linewidth_seed,
+        "default_initial_linewidth_pp_oe": record.default_initial_linewidth_pp_oe,
+        "parameter_bounds": [
+            {"name": bound.name, "lower": bound.lower, "upper": bound.upper, "unit": bound.unit}
+            for bound in record.parameter_bounds
+        ],
+        "equation": record.equation,
+        "equation_mathml": record.equation_mathml,
+        "plot_equation_html": record.plot_equation_html,
+        "fourfold_note": record.fourfold_note,
+        "model_scope": [{"title": title, "text": text} for title, text in record.model_scope],
+    }
+
+
+def _geometry_record(geometry: str) -> GeometryModel:
+    """Look up a geometry record, rejecting unknown names with the list of valid ones."""
+    record = GEOMETRIES.get(geometry)
+    if record is None:
+        raise ValueError(f"Geometry must be {' or '.join(GEOMETRIES)}.")
+    return record
+
+
 def resolve_analysis_settings(
     geometry: Geometry,
     initial_perpendicular_field_t: float | None,
     initial_linewidth_pp_oe: float | None,
 ) -> tuple[float, float | None]:
     """Apply geometry defaults and validate settings, independently of fit success."""
-    if geometry not in {"in_plane", "out_of_plane"}:
-        raise ValueError("Geometry must be in_plane or out_of_plane.")
+    record = _geometry_record(geometry)
     if initial_perpendicular_field_t is None:
-        initial_perpendicular_field_t = (
-            DEFAULT_OUT_OF_PLANE_FIELD_T if geometry == "out_of_plane" else DEFAULT_IN_PLANE_FIELD_T
-        )
-    minimum = -2 if geometry == "out_of_plane" else 0
+        initial_perpendicular_field_t = record.default_initial_perpendicular_field_t
+    minimum = record.min_initial_perpendicular_field_t
+    maximum = record.max_initial_perpendicular_field_t
     if (
         not math.isfinite(initial_perpendicular_field_t)
-        or not minimum <= initial_perpendicular_field_t <= 2
+        or not minimum <= initial_perpendicular_field_t <= maximum
     ):
         raise ValueError(
-            f"Initial effective perpendicular field must be between {minimum} and 2 T."
+            f"Initial effective perpendicular field must be between {minimum:g} and {maximum:g} T."
         )
-    if initial_linewidth_pp_oe is None and geometry == "out_of_plane":
-        initial_linewidth_pp_oe = DEFAULT_OUT_OF_PLANE_LINEWIDTH_PP_OE
+    if initial_linewidth_pp_oe is None:
+        initial_linewidth_pp_oe = record.default_initial_linewidth_pp_oe
     if initial_linewidth_pp_oe is not None and (
         not math.isfinite(initial_linewidth_pp_oe) or not 0 < initial_linewidth_pp_oe <= 10000
     ):
@@ -704,6 +943,7 @@ def analyze_dataset(
     warnings = _sweep_warnings(included_fits)
     result: dict[str, object] = {
         "geometry": geometry,
+        "geometry_info": geometry_info(geometry),
         "initial_perpendicular_field_t": initial_perpendicular_field_t,
         "initial_linewidth_pp_oe": initial_linewidth_pp_oe,
         "included_measurement_count": len(included_fits),
@@ -770,7 +1010,7 @@ def summarize_analysis(result: dict[str, object]) -> list[str]:
     from the fields already computed in `result`; nothing is re-derived.
     """
     count = result["included_measurement_count"]
-    geometry = "in-plane" if result["geometry"] == "in_plane" else "out-of-plane"
+    geometry = GEOMETRIES[result["geometry"]].name
     kittel = result["kittel_fit"]
     linewidth = result["linewidth_fit"]
     warnings = result["warnings"]
@@ -850,36 +1090,19 @@ def _fit_magnetic_properties(
     frequencies = [measurement.frequency_ghz for measurement, _ in included_fits]
     fields = [fit.center_oe for _, fit in included_fits]
     linewidths = [fit.linewidth_pp_oe for _, fit in included_fits]
-    if geometry == "out_of_plane":
-        negative = [
-            f"{measurement.filename} ({fit.center_oe:.2f} Oe)"
-            for measurement, fit in included_fits
-            if fit.center_oe < 0
-        ]
-        if negative:
-            raise ValueError(
-                "The current perpendicular model requires nonnegative resonance fields. "
-                f"Negative fitted resonances ({len(negative)}): {', '.join(negative[:3])}. "
-                "Inspect these raw sweeps and exclude the affected datasets to fit the "
-                "remaining positive-branch points. Signed fields are preserved."
-            )
-        kittel = fit_out_of_plane_kittel(fields, frequencies, initial_perpendicular_field_t)
-        equation = "f = (g μB/h) (Bres − Beff,⊥)"
-    else:
-        nonpositive = [
-            f"{measurement.filename} ({fit.center_oe:.2f} Oe)"
-            for measurement, fit in included_fits
-            if fit.center_oe <= 0
-        ]
-        if nonpositive:
-            raise ValueError(
-                "The in-plane Kittel model requires positive resonance fields. "
-                f"Zero or negative fitted resonances ({len(nonpositive)}): "
-                f"{', '.join(nonpositive[:3])}. Inspect these raw sweeps and exclude the "
-                "affected datasets to fit the remaining points. Signed fields are preserved."
-            )
-        kittel = fit_kittel(fields, frequencies, initial_perpendicular_field_t)
-        equation = "f = (g μB/h) √[(Bres + B4)(Bres + B4 + Beff,⊥)]"
+    record = _geometry_record(geometry)
+    rejected = [
+        f"{measurement.filename} ({fit.center_oe:.2f} Oe)"
+        for measurement, fit in included_fits
+        if not record.accepts_resonance_oe(fit.center_oe)
+    ]
+    if rejected:
+        raise ValueError(
+            f"{record.resonance_requirement} {record.rejected_resonance_label} "
+            f"({len(rejected)}): {', '.join(rejected[:3])}. {record.rejected_resonance_remedy} "
+            "Signed fields are preserved."
+        )
+    kittel = record.fit(fields, frequencies, initial_perpendicular_field_t)
     if kittel.at_bound:
         warnings.append(
             f"Kittel parameter(s) at a fit bound: {', '.join(kittel.at_bound)}. A value at a "
@@ -897,17 +1120,7 @@ def _fit_magnetic_properties(
 
     field_min, field_max = min(fields), max(fields)
     field_curve = np.linspace(field_min, field_max, 300)
-    if geometry == "out_of_plane":
-        frequency_curve = _out_of_plane_frequency(
-            field_curve * OE_TO_TESLA, kittel.g_factor, kittel.effective_perpendicular_field_t
-        )
-    else:
-        frequency_curve = _kittel_frequency(
-            field_curve * OE_TO_TESLA,
-            kittel.g_factor,
-            kittel.effective_perpendicular_field_t,
-            kittel.fourfold_field_t,
-        )
+    frequency_curve = record.frequency(field_curve * OE_TO_TESLA, kittel)
     result: dict[str, object] = {
         "kittel_fit": {
             "g_factor": kittel.g_factor,
@@ -922,7 +1135,7 @@ def _fit_magnetic_properties(
                 kittel.mirror_effective_perpendicular_field_t
             ),
             "mirror_fourfold_field_t": kittel.mirror_fourfold_field_t,
-            "equation": equation,
+            "equation": record.equation,
             "curve": [
                 {"field_oe": float(field), "frequency_ghz": float(frequency)}
                 for field, frequency in zip(field_curve, frequency_curve, strict=True)

@@ -7,6 +7,42 @@ from pydantic import BaseModel, Field
 Geometry = Literal["in_plane", "out_of_plane"]
 
 
+class ParameterBound(BaseModel):
+    """Widest range a Kittel parameter may take; a fitter can narrow it from the data."""
+
+    name: str
+    lower: float
+    upper: float
+    unit: str
+
+
+class ModelScopeItem(BaseModel):
+    """One stated assumption or limit of a geometry's model."""
+
+    title: str
+    text: str
+
+
+class GeometryInfo(BaseModel):
+    """Everything the page shows about one measurement geometry, from its backend record."""
+
+    geometry: Geometry
+    name: str = Field(description="Plain name, for example 'in-plane'.")
+    heading: str
+    model_label: str
+    default_initial_perpendicular_field_t: float
+    min_initial_perpendicular_field_t: float
+    max_initial_perpendicular_field_t: float
+    uses_linewidth_seed: bool = Field(description="The fit takes an initial ΔHpp from the user.")
+    default_initial_linewidth_pp_oe: float | None
+    parameter_bounds: list[ParameterBound]
+    equation: str = Field(description="Plain-text Kittel equation; also the accessible label.")
+    equation_mathml: str = Field(description="Fixed MathML for the same equation.")
+    plot_equation_html: str = Field(description="Fixed Plotly-annotation markup.")
+    fourfold_note: str
+    model_scope: list[ModelScopeItem]
+
+
 class MeasurementSummary(BaseModel):
     """Metadata for one field sweep."""
 
@@ -85,6 +121,7 @@ class AnalysisResponse(BaseModel):
     """Full extracted FMR dataset, fit results, and quality warnings."""
 
     geometry: Geometry
+    geometry_info: GeometryInfo
     initial_perpendicular_field_t: float
     initial_linewidth_pp_oe: float | None
     measurements: list[ResonancePoint]

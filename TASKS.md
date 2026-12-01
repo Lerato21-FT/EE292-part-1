@@ -87,8 +87,15 @@ Tasks are specified here. When done with a task, label it as complete. Execute t
   check (owner only; wgguan, round 6). Push first, and confirm that the
   workflow runs green once.
 
-- [ ] Put each measurement geometry in one record (peer review round 3,
-  `feedback/20261119_wgguan_l6134546_5a.md`). Staged 2026-11-19; not started.
+- [x] Put each measurement geometry in one record (peer review round 3,
+  `feedback/20261119_wgguan_l6134546_5a.md`).
+  - Done 2026-11-30 on `refactor/geometry-record`. `GeometryModel` records in
+    `GEOMETRIES` replace the geometry branches; `GET /api/geometries` and each
+    analysis's `geometry_info` publish them. `app.js` has no `out_of_plane`
+    left (the toggle lives in `index.html`). The 67 existing tests pass
+    unchanged; `tests/test_geometry.py` (7 tests) failed first on import.
+    `make fresh-verify` passed at `0fe5ee1`. Log:
+    `notes/2026-11-30-session-log.md`.
   - In `pipeline.py`, one record per geometry holds the model function, the
     fitter, the parameter bounds, the default starting field and its allowed
     range, the equation, and the labels. The pipeline picks the record once by
