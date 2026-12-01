@@ -13,13 +13,16 @@ from app.models import (
     AnalysisResponse,
     DatasetUploadResponse,
     Geometry,
+    GeometryInfo,
     MeasurementSummary,
     TraceResponse,
 )
 from app.pipeline import (
+    GEOMETRIES,
     MeasurementNotFoundError,
     analyze_dataset,
     analyze_trace,
+    geometry_info,
     list_measurement_files,
     resolve_analysis_settings,
 )
@@ -34,6 +37,12 @@ app = FastAPI(
     description="Analyze field-swept lock-in ferromagnetic resonance measurements.",
     version="0.1.0",
 )
+
+
+@app.get("/api/geometries", response_model=list[GeometryInfo])
+def get_geometries() -> list[GeometryInfo]:
+    """Describe every measurement geometry: model, equation, ranges, defaults and labels."""
+    return [GeometryInfo.model_validate(geometry_info(key)) for key in GEOMETRIES]
 
 
 @app.get("/api/measurements", response_model=list[MeasurementSummary])

@@ -49,32 +49,15 @@ function buildLayout() {
 let colors = readColors();
 let plotLayout = buildLayout();
 
-// Typeset model equations. These are fixed presentation strings, never user data.
-const mi = (name) => `<mi>${name}</mi>`;
+// The linewidth model is the same in every geometry. Geometry-specific equations, ranges,
+// defaults, labels and model scope come from the backend's geometry records (/api/geometries
+// and each analysis's geometry_info); this page holds no model knowledge of its own.
 const sub = (base, index) => `<msub>${base}<mtext>${index}</mtext></msub>`;
-const B = (index) => sub(mi("B"), index);
-const prefactor = `<mfrac><mrow>${mi("g")}${sub(mi("μ"), "B")}</mrow>${mi("h")}</mfrac>`;
-const EQUATIONS = {
-  in_plane: `<math display="block">${mi("f")}<mo>=</mo>${prefactor}<msqrt><mrow><mo>(</mo>${B("res")}<mo>+</mo>${B("4")}<mo>)</mo><mo>(</mo>${B("res")}<mo>+</mo>${B("4")}<mo>+</mo>${B("eff,⊥")}<mo>)</mo></mrow></msqrt></math>`,
-  out_of_plane: `<math display="block">${mi("f")}<mo>=</mo>${prefactor}<mo>(</mo>${B("res")}<mo>−</mo>${B("eff,⊥")}<mo>)</mo></math>`,
-  linewidth: `<math display="block">${sub("<mrow><mi mathvariant=\"normal\">Δ</mi><mi>H</mi></mrow>", "pp")}<mo>=</mo>${sub("<mrow><mi mathvariant=\"normal\">Δ</mi><mi>H</mi></mrow>", "0")}<mo>+</mo><mfrac><mrow><mn>4</mn><mi>π</mi><mi>α</mi></mrow><mrow><msqrt><mn>3</mn></msqrt><mi>γ</mi></mrow></mfrac><mo>·</mo>${mi("f")}</math>`,
-};
+const deltaH = "<mrow><mi mathvariant=\"normal\">Δ</mi><mi>H</mi></mrow>";
+const LINEWIDTH_EQUATION = `<math display="block">${sub(deltaH, "pp")}<mo>=</mo>${sub(deltaH, "0")}<mo>+</mo><mfrac><mrow><mn>4</mn><mi>π</mi><mi>α</mi></mrow><mrow><msqrt><mn>3</mn></msqrt><mi>γ</mi></mrow></mfrac><mo>·</mo><mi>f</mi></math>`;
 
-const MODEL_SCOPE = {
-  in_plane: [
-    ["Aligned axis.", "The field lies along the 0° in-plane axis. One azimuth cannot establish four-fold angular symmetry, so B4 is the contribution along this axis only."],
-    ["Effective field, not Ku.", "Beff,⊥ = μ₀Ms − μ₀H₂⊥ combines demagnetization and anisotropy. Separating Ku needs an independent Ms."],
-    ["Beff,⊥ > 0 by assumption.", "The same curve is also fitted by a mirror solution with Beff,⊥ < 0. The app warns when the data cannot rule it out."],
-    ["Peak-to-peak linewidth.", "ΔHpp is the width of the fitted derivative Lorentzian; strong field modulation broadens it."],
-  ],
-  out_of_plane: [
-    ["Saturated film.", "The magnetization is assumed parallel to a nonnegative field normal to the film."],
-    ["Signed effective field, not Ku.", "Beff,⊥ = μ₀Ms − μ₀H₂⊥; a negative value means perpendicular anisotropy exceeds the demagnetizing field."],
-    ["No four-fold term.", "No in-plane B4 is inferred in this geometry."],
-    ["Starting values only.", "−0.4 T and 10 Oe seed the fits; the measured sweeps determine the results."],
-    ["Peak-to-peak linewidth.", "ΔHpp is the width of the fitted derivative Lorentzian; strong field modulation broadens it."],
-  ],
-};
+// Geometry records keyed by geometry name, loaded once from the API at start-up.
+let geometries = new Map();
 
 // Print-friendly styling applied only to exported PNGs; the page keeps its dark theme.
 const exportColors = { text: "#1b2430", muted: "#5b6672", grid: "#e3e8ee", line: "#0f8f84", point: "#d9622b", selected: "#6d4ad6" };
@@ -100,8 +83,9 @@ const elements = {
 };
 
 let measurements = [];
-let geometry = "in_plane";
-let activeGeometry = "in_plane";
+// The toggle marked pressed in the HTML is the starting geometry.
+let geometry = document.querySelector('[data-geometry][aria-pressed="true"]').dataset.geometry;
+let activeGeometry = geometry;
 let activeDatasetLabel = "Bundled demo data loaded";
 let busy = false;
 let traceRequest = 0;
@@ -166,12 +150,20 @@ async function applyExclusions(action) {
   await analyze(false, next);
 }
 
+function geometryRecord(name) {
+  const record = geometries.get(name);
+  if (!record) throw new Error(`Unknown measurement geometry: ${name}.`);
+  return record;
+}
+
 function updateGeometryControls() {
-  const perpendicular = geometry === "out_of_plane";
-  elements.initialField.min = perpendicular ? "-2" : "0";
-  elements.initialField.value = perpendicular ? "-0.4" : "0.9";
-  document.querySelector("#linewidth-control").hidden = !perpendicular;
-  document.querySelector("#geometry-heading").textContent = perpendicular ? "OUT-OF-PLANE GEOMETRY" : "IN-PLANE GEOMETRY";
+  const record = geometryRecord(geometry);
+  elements.initialField.min = String(record.min_initial_perpendicular_field_t);
+  elements.initialField.max = String(record.max_initial_perpendicular_field_t);
+  elements.initialField.value = String(record.default_initial_perpendicular_field_t);
+  if (record.uses_linewidth_seed) elements.initialLinewidth.value = String(record.default_initial_linewidth_pp_oe);
+  document.querySelector("#linewidth-control").hidden = !record.uses_linewidth_seed;
+  document.querySelector("#geometry-heading").textContent = record.heading;
   document.querySelectorAll("[data-geometry]").forEach((item) => {
     item.setAttribute("aria-pressed", String(item.dataset.geometry === geometry));
   });
@@ -201,13 +193,15 @@ function setBusy(value) {
 }
 
 function analysisQuery() {
+  const record = geometryRecord(geometry);
   const field = Number(elements.initialField.value);
-  const minimum = geometry === "out_of_plane" ? -2 : 0;
-  if (elements.initialField.value.trim() === "" || !Number.isFinite(field) || field < minimum || field > 2) {
-    throw new Error(`Initial effective perpendicular field must be between ${minimum} and 2 T.`);
+  const minimum = record.min_initial_perpendicular_field_t;
+  const maximum = record.max_initial_perpendicular_field_t;
+  if (elements.initialField.value.trim() === "" || !Number.isFinite(field) || field < minimum || field > maximum) {
+    throw new Error(`Initial effective perpendicular field must be between ${minimum} and ${maximum} T.`);
   }
   const query = new URLSearchParams({ geometry, initial_perpendicular_field_t: field });
-  if (geometry === "out_of_plane") {
+  if (record.uses_linewidth_seed) {
     const linewidth = Number(elements.initialLinewidth.value);
     if (!Number.isFinite(linewidth) || linewidth <= 0 || linewidth > 10000) {
       throw new Error("Initial peak-to-peak linewidth must be greater than 0 and at most 10000 Oe.");
@@ -246,9 +240,7 @@ function displayError(message) {
 function plotKittel(analysis) {
   const points = analysis.measurements;
   const fit = analysis.kittel_fit;
-  const equation = analysis.geometry === "out_of_plane"
-    ? "f = (g μ<sub>B</sub>/h)(B<sub>res</sub> − B<sub>eff,⊥</sub>)"
-    : "f = (g μ<sub>B</sub>/h) √[(B<sub>res</sub> + B<sub>4</sub>)<br>× (B<sub>res</sub> + B<sub>4</sub> + B<sub>eff,⊥</sub>)]";
+  const equation = analysis.geometry_info.plot_equation_html;
   const parameters = fit ? `g = ${withSigma(fit.g_factor, fit.g_factor_sigma, (v) => v.toFixed(4))}<br>B<sub>eff,⊥</sub> = ${withSigma(fit.effective_perpendicular_field_t, fit.effective_perpendicular_field_sigma_t, (v) => v.toFixed(4))} T${fit.fourfold_field_t === null ? "" : `<br>B<sub>4</sub> = ${withSigma(fit.fourfold_field_t, fit.fourfold_field_sigma_t, (v) => v.toFixed(5))} T`}` : "";
   const curve = fit?.curve ?? [];
   return Plotly.react(
@@ -370,19 +362,19 @@ async function showAnalysis(analysis) {
   document.querySelector("#g-factor").textContent = kittel?.g_factor.toFixed(4) ?? "—";
   document.querySelector("#perpendicular-field").textContent = kittel?.effective_perpendicular_field_t.toFixed(4) ?? "—";
   document.querySelector("#fourfold-field").textContent = kittel ? (kittel.fourfold_field_t === null ? "N/A" : kittel.fourfold_field_t.toFixed(5)) : "—";
-  document.querySelector("#fourfold-note").textContent = kittel ? (kittel.fourfold_field_t === null ? "Not fitted in perpendicular geometry" : "Aligned-axis contribution, φ = 0°") : "Fit unavailable";
+  document.querySelector("#fourfold-note").textContent = kittel ? analysis.geometry_info.fourfold_note : "Fit unavailable";
   document.querySelector("#damping").textContent = linewidth?.damping.toPrecision(4) ?? "—";
   document.querySelector("#kittel-r2").textContent = kittel ? `Kittel model R² ${kittel.r_squared.toFixed(5)}` : "Kittel fit unavailable";
   document.querySelector("#linewidth-r2").textContent = linewidth ? `Linewidth model R² ${linewidth.r_squared.toFixed(5)}` : "Linewidth fit unavailable";
-  showEquation("#kittel-equation", kittel?.equation, EQUATIONS[analysis.geometry]);
-  showEquation("#linewidth-equation", linewidth?.equation, EQUATIONS.linewidth);
-  document.querySelector("#kittel-model-label").textContent = analysis.geometry === "out_of_plane" ? "PERPENDICULAR KITTEL MODEL" : "ALIGNED-AXIS KITTEL MODEL";
+  showEquation("#kittel-equation", kittel?.equation, analysis.geometry_info.equation_mathml);
+  showEquation("#linewidth-equation", linewidth?.equation, LINEWIDTH_EQUATION);
+  document.querySelector("#kittel-model-label").textContent = analysis.geometry_info.model_label;
   document.querySelector("#kittel-fit-label").textContent = kittel ? `g = ${withSigma(kittel.g_factor, kittel.g_factor_sigma, (v) => v.toFixed(4))} · Beff,⊥ = ${withSigma(kittel.effective_perpendicular_field_t, kittel.effective_perpendicular_field_sigma_t, (v) => v.toFixed(4))} T${kittel.fourfold_field_t === null ? "" : ` · B4 = ${withSigma(kittel.fourfold_field_t, kittel.fourfold_field_sigma_t, (v) => v.toFixed(5))} T`} (1σ)` : "No magnetic properties reported until the Kittel model can be fitted.";
   document.querySelector("#linewidth-fit-label").textContent = linewidth ? `α = ${withSigma(linewidth.damping, linewidth.damping_sigma, (v) => v.toPrecision(4))} · ΔHpp,0 = ${withSigma(linewidth.intercept_oe, linewidth.intercept_sigma_oe, (v) => v.toFixed(2))} Oe · slope = ${withSigma(linewidth.slope_oe_per_ghz, linewidth.slope_sigma_oe_per_ghz, (v) => v.toPrecision(4))} Oe/GHz (1σ)` : "No damping reported until the linewidth model can be fitted.";
-  document.querySelector("#model-note").replaceChildren(...MODEL_SCOPE[analysis.geometry].map(([head, text]) => {
+  document.querySelector("#model-note").replaceChildren(...analysis.geometry_info.model_scope.map(({ title, text }) => {
     const item = document.createElement("li");
     const strong = document.createElement("b");
-    strong.textContent = head;
+    strong.textContent = title;
     item.append(strong, ` ${text}`);
     return item;
   }));
@@ -448,8 +440,8 @@ async function analyze(restoreActiveDataset = false, requestedExclusions = exclu
       activeGeometry = geometry;
       updateGeometryControls();
       elements.initialField.value = String(analysis.initial_perpendicular_field_t);
-      elements.initialLinewidth.value = String(analysis.initial_linewidth_pp_oe ?? 10);
-      activeDatasetLabel = `${analysis.measurements.length} ${geometry === "out_of_plane" ? "out-of-plane" : "in-plane"} sweeps active`;
+      if (analysis.initial_linewidth_pp_oe !== null) elements.initialLinewidth.value = String(analysis.initial_linewidth_pp_oe);
+      activeDatasetLabel = `${analysis.measurements.length} ${analysis.geometry_info.name} sweeps active`;
       elements.datasetStatus.textContent = activeDatasetLabel;
     }
     traceQuery = query.has("initial_linewidth_pp_oe") ? `?initial_linewidth_pp_oe=${query.get("initial_linewidth_pp_oe")}` : "";
@@ -513,7 +505,7 @@ async function uploadDataset() {
     excludedIds.clear();
     selectedIds.clear();
     lastAnalysis = null;
-    activeDatasetLabel = `${result.measurement_count} uploaded ${geometry === "out_of_plane" ? "out-of-plane" : "in-plane"} CSV sweeps active`;
+    activeDatasetLabel = `${result.measurement_count} uploaded ${geometryRecord(result.geometry).name} CSV sweeps active`;
     elements.datasetStatus.textContent = activeDatasetLabel;
     setBusy(false);
     await analyze();
@@ -665,13 +657,13 @@ elements.datasetFolder.addEventListener("change", () => {
 });
 document.querySelectorAll("[data-geometry]").forEach((button) => {
   button.addEventListener("click", () => {
-    if (busy || geometry === button.dataset.geometry) return;
+    if (busy || geometries.size === 0 || geometry === button.dataset.geometry) return;
     geometry = button.dataset.geometry;
     ++traceRequest;
     setResultsHidden(true);
     elements.error.hidden = true;
     updateGeometryControls();
-    elements.datasetStatus.textContent = geometry === activeGeometry ? activeDatasetLabel : `Choose an ${geometry === "out_of_plane" ? "out-of-plane" : "in-plane"} folder to begin`;
+    elements.datasetStatus.textContent = geometry === activeGeometry ? activeDatasetLabel : `Choose an ${geometryRecord(geometry).name} folder to begin`;
     setBusy(false);
     if (geometry === activeGeometry) analyze();
   });
@@ -693,4 +685,19 @@ document.querySelectorAll(".download-button").forEach((button) => {
 elements.traceSelect.addEventListener("change", () => {
   showTrace(elements.traceSelect.value).catch((error) => displayError(error.message));
 });
-analyze(true);
+
+// Load the geometry records first: every control and label below depends on them.
+async function start() {
+  setBusy(true);
+  try {
+    const records = await requestJson("/api/geometries");
+    geometries = new Map(records.map((record) => [record.geometry, record]));
+  } catch (error) {
+    displayError(`Could not load the measurement geometries: ${error.message}`);
+    return;
+  } finally {
+    setBusy(false);
+  }
+  await analyze(true);
+}
+start();
