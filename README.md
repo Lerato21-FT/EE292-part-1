@@ -318,6 +318,10 @@ convention follow [Gopman et al., perpendicular FMR measurements](https://pmc.nc
 
 ## API
 
+- `GET /api/geometries` describes each measurement geometry: its Kittel
+  equation, parameter bounds, default and allowed starting field, linewidth
+  seed, labels and model-scope notes. Every analysis also returns its own
+  geometry's description as `geometry_info`.
 - `GET /api/measurements` lists frequency sweeps.
 - `GET /api/measurements/{measurement_id}` returns one raw trace and its
   fitted resonance curve. If extraction fails, fit parameters are `null`,
