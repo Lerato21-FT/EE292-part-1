@@ -1,14 +1,17 @@
 """FastAPI routes and static app hosting."""
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from app.dataset_store import DatasetStore
+from app.export import ExportTable, analysis_table_csv, export_bundle, safe_filename, trace_csv
 from app.models import (
     AnalysisResponse,
     DatasetUploadResponse,
@@ -91,6 +94,21 @@ def upload_dataset(
     return DatasetUploadResponse(measurement_count=measurement_count, geometry=geometry)
 
 
+def _trace_result(measurement_id: str, initial_linewidth_pp_oe: float | None) -> dict:
+    """Analyze one sweep of the active dataset, mapping pipeline errors to HTTP errors."""
+    with DATASET_STORE.active_analysis() as (directory, geometry, _, stored_linewidth):
+        try:
+            requested = (
+                initial_linewidth_pp_oe if initial_linewidth_pp_oe is not None else stored_linewidth
+            )
+            _, linewidth = resolve_analysis_settings(geometry, None, requested)
+            return analyze_trace(directory, measurement_id, linewidth)
+        except MeasurementNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 @app.get("/api/measurements/{measurement_id}", response_model=TraceResponse)
 def get_measurement_trace(
     measurement_id: str,
@@ -99,22 +117,20 @@ def get_measurement_trace(
     ),
 ) -> TraceResponse:
     """Return one raw trace and the backend-fitted resonance line."""
-    with DATASET_STORE.active_analysis() as (directory, geometry, _, stored_linewidth):
-        try:
-            requested = (
-                initial_linewidth_pp_oe if initial_linewidth_pp_oe is not None else stored_linewidth
-            )
-            _, linewidth = resolve_analysis_settings(geometry, None, requested)
-            result = analyze_trace(directory, measurement_id, linewidth)
-        except MeasurementNotFoundError as error:
-            raise HTTPException(status_code=404, detail=str(error)) from error
-        except ValueError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
-    return TraceResponse.model_validate(result)
+    return TraceResponse.model_validate(_trace_result(measurement_id, initial_linewidth_pp_oe))
 
 
-@app.get("/api/analysis", response_model=AnalysisResponse)
-def get_analysis(
+@dataclass(frozen=True)
+class AnalysisRequest:
+    """Validated analysis settings shared by `/api/analysis` and the table exports."""
+
+    geometry: Geometry | None
+    excluded_measurement_ids: list[str] | None
+    initial_perpendicular_field_t: float | None
+    initial_linewidth_pp_oe: float | None
+
+
+def analysis_request(
     geometry: Geometry | None = None,
     excluded_measurement_ids: Annotated[
         list[Annotated[str, Field(min_length=1, max_length=255)]] | None,
@@ -126,31 +142,91 @@ def get_analysis(
     initial_linewidth_pp_oe: float | None = Query(
         default=None, gt=0, le=10000, allow_inf_nan=False
     ),
-) -> AnalysisResponse:
-    """Extract all sweeps and fit both models using the same included measurements."""
-    with DATASET_STORE.active_analysis() as (
-        directory,
-        stored_geometry,
-        stored_field,
-        stored_linewidth,
-    ):
+) -> AnalysisRequest:
+    """Validate the analysis query parameters at the API boundary."""
+    return AnalysisRequest(
+        geometry, excluded_measurement_ids, initial_perpendicular_field_t, initial_linewidth_pp_oe
+    )
+
+
+def _analysis_arguments(
+    request: AnalysisRequest, stored: tuple[Geometry, float | None, float | None]
+) -> dict:
+    """Fill unset settings from the active dataset when the geometry is unchanged."""
+    stored_geometry, stored_field, stored_linewidth = stored
+    selected_geometry = request.geometry or stored_geometry
+    field = request.initial_perpendicular_field_t
+    linewidth = request.initial_linewidth_pp_oe
+    if selected_geometry == stored_geometry:
+        field = stored_field if field is None else field
+        linewidth = stored_linewidth if linewidth is None else linewidth
+    return {
+        "initial_perpendicular_field_t": field,
+        "geometry": selected_geometry,
+        "initial_linewidth_pp_oe": linewidth,
+        "excluded_measurement_ids": request.excluded_measurement_ids,
+    }
+
+
+def _run_analysis(request: AnalysisRequest) -> dict:
+    """Analyze the active dataset, mapping invalid settings to HTTP 422."""
+    with DATASET_STORE.active_analysis() as (directory, *stored):
         try:
-            selected_geometry = geometry or stored_geometry
-            field = initial_perpendicular_field_t
-            linewidth = initial_linewidth_pp_oe
-            if selected_geometry == stored_geometry:
-                field = stored_field if field is None else field
-                linewidth = stored_linewidth if linewidth is None else linewidth
-            result = analyze_dataset(
-                directory,
-                field,
-                geometry=selected_geometry,
-                initial_linewidth_pp_oe=linewidth,
-                excluded_measurement_ids=excluded_measurement_ids,
-            )
+            return analyze_dataset(directory, **_analysis_arguments(request, tuple(stored)))
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
-    return AnalysisResponse.model_validate(result)
+
+
+def _download(content: str | bytes, media_type: str, filename: str) -> Response:
+    """Return content as a file download under a server-built, safe filename."""
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/analysis", response_model=AnalysisResponse)
+def get_analysis(
+    request: Annotated[AnalysisRequest, Depends(analysis_request)],
+) -> AnalysisResponse:
+    """Extract all sweeps and fit both models using the same included measurements."""
+    return AnalysisResponse.model_validate(_run_analysis(request))
+
+
+@app.get("/api/export/bundle.zip", response_class=Response)
+def export_all(request: Annotated[AnalysisRequest, Depends(analysis_request)]) -> Response:
+    """Download every table and every raw trace with its fit, as CSV files in one ZIP."""
+    with DATASET_STORE.active_analysis() as (directory, *stored):
+        arguments = _analysis_arguments(request, tuple(stored))
+        try:
+            content = export_bundle(directory, **arguments)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+    return _download(content, "application/zip", f"fmr-export-{arguments['geometry']}.zip")
+
+
+@app.get("/api/export/traces/{measurement_id}", response_class=Response)
+def export_trace(
+    measurement_id: str,
+    initial_linewidth_pp_oe: float | None = Query(
+        default=None, gt=0, le=10000, allow_inf_nan=False
+    ),
+) -> Response:
+    """Download one raw sweep and its fitted derivative line as CSV."""
+    trace = _trace_result(measurement_id, initial_linewidth_pp_oe)
+    filename = safe_filename(f"fmr-trace-{trace['measurement_id']}")
+    return _download(trace_csv(trace), "text/csv; charset=utf-8", filename)
+
+
+@app.get("/api/export/{table}.csv", response_class=Response)
+def export_table(
+    table: ExportTable, request: Annotated[AnalysisRequest, Depends(analysis_request)]
+) -> Response:
+    """Download one analysis table (points, kittel, linewidth or parameters) as CSV."""
+    analysis = _run_analysis(request)
+    filename = f"fmr-{table}-{analysis['geometry']}.csv"
+    return _download(analysis_table_csv(analysis, table), "text/csv; charset=utf-8", filename)
 
 
 app.mount("/vendor", StaticFiles(directory="/vendor"), name="vendor")
