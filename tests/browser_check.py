@@ -179,7 +179,7 @@ def exercise_browser() -> None:
             browser.close()
     print(
         "Browser checks passed: both geometries, responsive charts, "
-        "uploads, refit, reload, PNG export."
+        "uploads, refit, reload, PNG, CSV and ZIP export."
     )
 
 
