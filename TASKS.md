@@ -52,9 +52,16 @@ Tasks are specified here. When done with a task, label it as complete. Execute t
     quantitative PROMPT.md were already done. Log:
     `notes/2026-11-19-round2-session-log.md`.
 
-- [ ] Export plotted data and fits as a text/CSV download, including the fits to
+- [x] Export plotted data and fits as a text/CSV download, including the fits to
   the raw traces (`notes/2026-11-11.md`, luyunqi 2026-10-13).
   - Postponed by the owner on 2026-11-19 (round 2 review); it is the next milestone.
+  - Done 2026-12-04 on `feat/csv-export` (stacked on `docs/fmr-intro-slide`).
+    New `src/app/export.py` and routes `/api/export/{points,kittel,linewidth,
+    parameters}.csv`, `/api/export/traces/{id}` and `/api/export/bundle.zip`.
+    Each CSV has a `#` header. The page has **Save CSV** beside each
+    **Save PNG**, plus **Download all data (ZIP)**. `tests/test_export.py`
+    (13 tests) showed 9 failing before the routes existed. `make fresh-verify`
+    passed at `66961d8`. Log: `notes/2026-12-04-session-log.md`.
 
 - [x] Address peer review round 4 (`feedback/20261118_cd24_l6134546.md`,
   `feedback/20261119_sayragr_l6134546.md`).
