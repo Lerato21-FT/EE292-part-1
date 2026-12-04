@@ -35,15 +35,13 @@ gives the same introduction for readers outside the field.
 ## Milestones and risks
 
 **Working now:** upload a folder of sweeps, fit every resonance line, then fit
-the Kittel and linewidth models with 1σ errors. Linked exclusions and
-plain-language quality warnings are included. The next milestones, in order:
+the Kittel and linewidth models with 1σ errors. Linked exclusions,
+plain-language quality warnings and CSV export of the plotted data, the fits
+and every raw sweep with its fit are included. The next milestones, in order:
 
-1. **CSV export** of the plotted points, both fits, and the fitted curve for
-   every raw sweep, so the results can be reused outside the app. Postponed
-   for now; it is the next task in [`TASKS.md`](TASKS.md).
-2. **Angle-dependent sweeps.** Fitting several in-plane azimuths would show
+1. **Angle-dependent sweeps.** Fitting several in-plane azimuths would show
    whether B4 really has four-fold symmetry. A single angle cannot.
-3. **A measured Ms.** An independent saturation magnetization separates the
+2. **A measured Ms.** An independent saturation magnetization separates the
    anisotropy field H2⊥ (and Ku) from Beff,⊥ = μ0 Ms − μ0 H2⊥.
 
 The three largest risks to trusting the results, and what is done about each:
@@ -51,7 +49,7 @@ The three largest risks to trusting the results, and what is done about each:
 | Risk | Why it matters | Mitigation |
 |---|---|---|
 | **Broadened linewidths bias α** | On the demo data, 44 of 49 sweeps have field modulation above ΔHpp/3, and the linewidth fit has R² ≈ 0.10. A biased linewidth gives a biased damping. | The app warns about modulation broadening and marks α **not established**. Remeasure at lower modulation before relying on α. |
-| **The in-plane model is ambiguous** | One azimuth cannot confirm four-fold symmetry, and the model has a mirror solution with negative Beff,⊥ that fits equally well. | The app warns when the data cannot rule out the mirror. Out-of-plane sweeps or a measured Ms (milestones 2 and 3) resolve it. |
+| **The in-plane model is ambiguous** | One azimuth cannot confirm four-fold symmetry, and the model has a mirror solution with negative Beff,⊥ that fits equally well. | The app warns when the data cannot rule out the mirror. Out-of-plane sweeps or a measured Ms (milestones 1 and 2) resolve it. |
 | **Validation is mostly synthetic** | The known-answer tests use generated data. The broadband golden values are the app's own output, now pinned tightly (g to 1e-5, α to 1e-7), so they catch changes, not errors. No result has been compared with an independent measurement of this film. | Treat the golden values as a tripwire only. Compare with VNA-FMR or a literature value for the film when one is available. |
 
 ## Run it
@@ -131,6 +129,27 @@ replaces the first for both.
 - **Light or dark.** The page opens in light mode. The **Light / Dark**
   toggle at the top right switches the whole page, plots included. The
   choice is remembered in that browser only. Saved PNGs are always light.
+
+### Download the data (CSV)
+
+Every number on the page can be downloaded as text to plot elsewhere. The
+backend writes the files from the same settings and exclusions as the plots
+on screen, at full precision rather than the rounding shown on the page.
+
+| Button | File | Contents |
+|---|---|---|
+| **Save CSV** on figure 1 | `fmr-kittel-<geometry>.csv` | Resonance points (`series=measured`) and the Kittel fit curve (`series=fit`) |
+| **Save CSV** on figure 2 | `fmr-linewidth-<geometry>.csv` | Linewidths and the linewidth fit curve, in the same layout |
+| **Save CSV** on the sweep | `fmr-trace-<sweep>.csv` | The raw sweep: `field_oe`, `signal`, and `fit_signal`, its derivative-Lorentzian fit |
+| **Download all data (ZIP)** | `fmr-export-<geometry>.zip` | `points.csv` (every per-sweep value and flag), `kittel.csv`, `linewidth.csv`, `parameters.csv` (g, Beff,⊥, B4, slope, ΔH0, α with 1σ errors), `traces/` (one file per sweep, excluded ones too) and a `README.txt` |
+
+Each CSV starts with `#` lines recording the geometry, the starting values,
+the excluded sweeps, the export time and any fit error. Most programs skip
+them on request, for example `pandas.read_csv(path, comment="#")`; in a
+spreadsheet, delete those rows or start the import at the column names.
+Empty cells mean the value is unavailable (a failed fit), and the `#` lines
+say why. Text cells that start with `=`, `+`, `-` or `@` get a leading `'`
+so a spreadsheet cannot run them as formulas.
 
 ## Input data
 
@@ -371,6 +390,14 @@ convention follow [Gopman et al., perpendicular FMR measurements](https://pmc.nc
   active upload's geometry and initialization. The response includes
   `geometry` and the initial field/linewidth used for that analysis (a `null`
   initial linewidth means adaptive initialization); invalid settings return HTTP 422.
+- `GET /api/export/{table}.csv`, where `table` is `points`, `kittel`,
+  `linewidth` or `parameters`, downloads that table as CSV. It takes the same
+  query parameters as `/api/analysis`, validated the same way (HTTP 422).
+- `GET /api/export/traces/{measurement_id}` downloads one raw sweep with
+  its fitted signal as CSV (404 for an unknown sweep). Optional
+  `initial_linewidth_pp_oe` as for the trace endpoint.
+- `GET /api/export/bundle.zip` downloads all four tables, every raw sweep
+  with its fit and a README in one ZIP, with the `/api/analysis` parameters.
 - `GET /docs` provides the interactive OpenAPI contract. FastAPI's Swagger
   page loads its own scripts from a CDN, so it needs internet access. The
   app itself does not.
@@ -379,7 +406,8 @@ convention follow [Gopman et al., perpendicular FMR measurements](https://pmc.nc
 
 `make browser` checks actual folder uploads, geometry selection, refitting,
 reload persistence, rejected-upload recovery, linked exclusions from either
-plot, restoration, insufficient-data recovery, and PNG downloads in Chromium.
+plot, restoration, insufficient-data recovery, and PNG, CSV and ZIP downloads
+in Chromium.
 It also uploads mixed-sign data, inspects points before property fits exist,
 recovers known fits through exclusions, and checks failed raw resonance fits.
 It checks chart and label bounds at 1440, 1024, 768, 390, and 320 pixel widths

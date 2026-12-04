@@ -4,6 +4,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -149,6 +150,7 @@ def exercise_browser() -> None:
                 payload = destination.read_bytes()
                 assert payload[:8] == b"\x89PNG\r\n\x1a\n"
                 assert struct.unpack(">II", payload[16:24]) == (2400, 1700)
+            check_csv_exports(page)
 
             page.reload()
             wait_for_results(page)
@@ -177,7 +179,7 @@ def exercise_browser() -> None:
             browser.close()
     print(
         "Browser checks passed: both geometries, responsive charts, "
-        "uploads, refit, reload, PNG export."
+        "uploads, refit, reload, PNG, CSV and ZIP export."
     )
 
 
@@ -280,6 +282,33 @@ def exercise_unavailable_fits(page: Page, temporary: Path) -> None:
     assert page.locator("#trace-chart").evaluate("chart => chart.data[0].y.length") == 8
     assert page.locator("#trace-chart").evaluate("chart => chart.data[1].y.length") == 0
     check_chart_layout(page)
+
+
+def download(page: Page, selector: str) -> Path:
+    """Click a download button and save the file under its server-given name."""
+    with page.expect_download() as download_event:
+        page.locator(selector).click()
+    destination = ARTIFACTS / download_event.value.suggested_filename
+    download_event.value.save_as(destination)
+    return destination
+
+
+def check_csv_exports(page: Page) -> None:
+    """The CSV buttons download backend files made with the settings shown on the page."""
+    for table in ("kittel", "linewidth"):
+        path = download(page, f'[data-export="{table}"]')
+        assert path.name == f"fmr-{table}-out_of_plane.csv", path.name
+        text = path.read_text(encoding="utf-8")
+        assert "# initial_perpendicular_field_t: -0.3" in text, text[:600]
+        assert "\nfit," in text, f"{table}: no fit curve rows"
+    trace = download(page, "#save-trace-csv").read_text(encoding="utf-8")
+    assert "28000MHz" in trace.splitlines()[4], trace[:600]
+    assert trace.splitlines()[11] == "field_oe,signal,fit_signal"
+    bundle = download(page, "#export-all")
+    assert bundle.name == "fmr-export-out_of_plane.zip"
+    names = zipfile.ZipFile(bundle).namelist()
+    assert sum(name.startswith("traces/") for name in names) == 8, names
+    expect(page.locator("#error-message")).to_be_hidden()
 
 
 def main() -> None:

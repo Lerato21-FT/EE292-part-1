@@ -148,6 +148,7 @@ h1 span { color: var(--cyan); }
 .chart-index { color: var(--faint); font-size: 9px; }
 .chart-actions { display: flex; align-items: center; gap: 12px; }
 .download-button, .ghost-button { padding: 6px 9px; border: 1px solid var(--border); border-radius: 5px; background: rgb(var(--line-rgb) / .04); color: var(--text-2); font: 10px var(--mono); cursor: pointer; }
+.export-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0 16px; color: var(--text-2); font-size: 13px; }
 .download-button:hover, .ghost-button:hover { border-color: rgb(var(--accent-rgb) / .4); color: var(--cyan); }
 .chart { width: 100%; min-width: 0; height: 410px; margin-top: 8px; }
 .equation { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-height: 66px; padding: 14px 0 8px; border-top: 1px solid var(--border); }

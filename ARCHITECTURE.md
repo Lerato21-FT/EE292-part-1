@@ -20,6 +20,7 @@ flowchart LR
       subgraph app["app container: read-only, runs as you"]
         api["FastAPI api.py<br/>routes only"]
         pipeline["pipeline.py<br/>fits and checks,<br/>per-sweep fit cache"]
+        export["export.py<br/>CSV and ZIP<br/>of finished results"]
         data["/data<br/>49 demo CSVs, in the image"]
         tmp["/tmp tmpfs<br/>uploaded folders,<br/>gone on stop"]
       end
@@ -31,6 +32,8 @@ flowchart LR
   build --> checks
   browser -- "1: HTTP + JSON<br/>127.0.0.1:8765 → 8000" --> api
   api -- "2: one call per endpoint" --> pipeline
+  api -- "downloads" --> export
+  export --> pipeline
   pipeline --> data
   browser -- "3: folder upload,<br/>validated, then swapped in" --> tmp
   tmp --> pipeline
@@ -41,7 +44,9 @@ flowchart LR
    on `127.0.0.1`. The page computes nothing a scientist would call a
    result.
 2. **API ↔ science:** `api.py` holds routes only and calls one function in
-   `pipeline.py` per endpoint; `pipeline.py` has no web code.
+   `pipeline.py` per endpoint; `pipeline.py` has no web code. The download
+   routes call `export.py`, which runs the same pipeline functions and only
+   formats their results.
 3. **Upload ↔ active data:** `DatasetStore` validates a whole folder in
    `/tmp` before swapping it in under a lock, so a bad upload never replaces
    the active data.
@@ -79,6 +84,7 @@ docker/              everything that builds the development container, and
   package-lock.json
 src/app/             the backend: api.py (routes only), pipeline.py, models.py
                      dataset_store.py manages validated, temporary uploads
+                     export.py writes finished results as CSV and ZIP
 src/web/             the page: index.html, app.js, styles.css
 tests/               pytest
 docs/                decisions worth remembering, one short file each
@@ -125,6 +131,18 @@ Makefile  README.md  ARCHITECTURE.md  AGENTS.md  CLAUDE.md
   fitters read the same bound constants the records publish. Adding a
   geometry, such as a tilted field, means adding one record and its key to
   `Geometry` in `models.py`.
+- `export.py` turns finished `analyze_dataset` and `analyze_trace` results
+  into CSV text and a ZIP bundle; it computes nothing new and has no web
+  code. Each CSV begins with `#` lines (settings, exclusions, fit errors,
+  export time), then column names. Floats are written with `repr`, so a
+  value read back equals the API's JSON value exactly. Text cells starting
+  with `= + - @` are prefixed with `'` against spreadsheet formula injection,
+  and download and archive names are built by `safe_filename` from the
+  server's measurement IDs. The routes `/api/export/{table}.csv`,
+  `/api/export/traces/{id}` and `/api/export/bundle.zip` share one
+  validated `AnalysisRequest` dependency with `/api/analysis`, so the files
+  always match the analysis for the same query. The ZIP is built in memory;
+  at the 1000-file upload limit that is accepted on a local-only app.
 - `GET /api/geometries` publishes the display fields of every record, and
   each analysis carries its record as `geometry_info`. `app.js` only shows
   them: it holds no ranges, defaults, equations or labels per geometry.
@@ -206,6 +224,9 @@ Makefile  README.md  ARCHITECTURE.md  AGENTS.md  CLAUDE.md
   with `ResizeObserver`, and become one column below 1100 px. Equations,
   legends and axes have reserved margins. PNGs include fitted values and
   an opaque background.
+- **Save CSV** and **Download all data (ZIP)** fetch the export routes with
+  the query of the analysis on screen and save the response under the
+  server's `Content-Disposition` name. The page writes no CSV itself.
 
 ## The container
 
