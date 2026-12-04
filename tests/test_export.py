@@ -158,6 +158,7 @@ def test_trace_csv_holds_raw_samples_and_the_fit(bundled_store) -> None:
         assert safe_filename(f"fmr-trace-{first_id}") in response.headers["content-disposition"]
         header, rows = parse_export(response.text)
         assert header["measurement_id"] == first_id
+        assert header["low_quality"] == ("true" if trace["low_quality"] else "false")
         assert number(header["resonance_field_oe"]) == trace["resonance_field_oe"]
         assert [number(row["field_oe"]) for row in rows] == trace["field_oe"]
         assert [number(row["signal"]) for row in rows] == trace["signal"]

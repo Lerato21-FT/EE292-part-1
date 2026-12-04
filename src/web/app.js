@@ -90,6 +90,7 @@ let activeDatasetLabel = "Bundled demo data loaded";
 let busy = false;
 let traceRequest = 0;
 let traceQuery = "";
+let analysisExportQuery = "";
 let excludedIds = new Set();
 let selectedIds = new Set();
 let lastAnalysis = null;
@@ -211,15 +212,17 @@ function analysisQuery() {
   return query;
 }
 
+function errorMessage(body, status) {
+  const message = Array.isArray(body?.detail)
+    ? body.detail.map((item) => `${item.loc.at(-1)}: ${item.msg}`).join("; ")
+    : body?.detail;
+  return message || `Request failed (${status}).`;
+}
+
 async function requestJson(url, options) {
   const response = await fetch(url, options);
   const body = await response.json();
-  if (!response.ok) {
-    const message = Array.isArray(body.detail)
-      ? body.detail.map((item) => `${item.loc.at(-1)}: ${item.msg}`).join("; ")
-      : body.detail;
-    throw new Error(message || `Request failed (${response.status}).`);
-  }
+  if (!response.ok) throw new Error(errorMessage(body, response.status));
   return body;
 }
 
@@ -444,6 +447,7 @@ async function analyze(restoreActiveDataset = false, requestedExclusions = exclu
       activeDatasetLabel = `${analysis.measurements.length} ${analysis.geometry_info.name} sweeps active`;
       elements.datasetStatus.textContent = activeDatasetLabel;
     }
+    analysisExportQuery = query.toString();
     traceQuery = query.has("initial_linewidth_pp_oe") ? `?initial_linewidth_pp_oe=${query.get("initial_linewidth_pp_oe")}` : "";
     measurements = analysis.measurements;
     lastAnalysis = analysis;
@@ -593,6 +597,35 @@ async function savePlot(chartId, filename) {
   }
 }
 
+// The backend writes every CSV from the same settings and exclusions as the plots on screen.
+function exportUrl(kind) {
+  if (kind === "trace") return `/api/export/traces/${encodeURIComponent(elements.traceSelect.value)}${traceQuery}`;
+  if (kind === "bundle") return `/api/export/bundle.zip?${analysisExportQuery}`;
+  return `/api/export/${kind}.csv?${analysisExportQuery}`;
+}
+
+async function downloadExport(kind) {
+  try {
+    const response = await fetch(exportUrl(kind));
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(errorMessage(body, response.status));
+    }
+    const disposition = response.headers.get("Content-Disposition") ?? "";
+    const filename = /filename="([^"]+)"/.exec(disposition)?.[1] ?? `fmr-${kind}`;
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  } catch (error) {
+    displayError(`Could not download data: ${error.message}`);
+  }
+}
+
 // Light is the default theme; a choice is remembered in this browser only.
 function applyTheme(theme) {
   document.documentElement.dataset.theme = theme;
@@ -677,10 +710,13 @@ const chartObserver = new ResizeObserver((entries) => {
   }
 });
 document.querySelectorAll(".chart").forEach((chart) => chartObserver.observe(chart));
-document.querySelectorAll(".download-button").forEach((button) => {
+document.querySelectorAll(".download-button[data-chart]").forEach((button) => {
   button.addEventListener("click", () => {
     savePlot(button.dataset.chart, button.dataset.filename);
   });
+});
+document.querySelectorAll(".download-button[data-export]").forEach((button) => {
+  button.addEventListener("click", () => downloadExport(button.dataset.export));
 });
 elements.traceSelect.addEventListener("change", () => {
   showTrace(elements.traceSelect.value).catch((error) => displayError(error.message));

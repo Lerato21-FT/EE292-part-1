@@ -170,6 +170,11 @@
           <li><span class="key-cross">✕</span>Excluded from both fits</li>
         </ul>
 
+        <div class="export-bar">
+          <span>Plot it yourself: the points, both fits, the fitted values and every raw sweep with its fit, as CSV files.</span>
+          <button id="export-all" class="download-button" type="button" data-export="bundle">Download all data (ZIP)</button>
+        </div>
+
         <div class="chart-grid">
           <article class="chart-card">
             <div class="chart-heading">
@@ -177,6 +182,7 @@
               <div class="chart-actions">
                 <span class="chart-index">FIG. 01</span>
                 <button class="download-button" type="button" data-chart="kittel-chart" data-filename="fmr-kittel-dispersion">Save PNG</button>
+                <button class="download-button" type="button" data-export="kittel">Save CSV</button>
               </div>
             </div>
             <div id="kittel-chart" class="chart" aria-label="Kittel resonance dispersion plot"></div>
@@ -192,6 +198,7 @@
               <div class="chart-actions">
                 <span class="chart-index">FIG. 02</span>
                 <button class="download-button" type="button" data-chart="linewidth-chart" data-filename="fmr-linewidth">Save PNG</button>
+                <button class="download-button" type="button" data-export="linewidth">Save CSV</button>
               </div>
             </div>
             <div id="linewidth-chart" class="chart" aria-label="Linewidth versus frequency plot"></div>
@@ -213,7 +220,10 @@
           </div>
           <div class="trace-actions">
             <span id="trace-summary" class="trace-summary">Select a sweep to inspect its fitted derivative line.</span>
-            <button id="save-trace-button" class="download-button" type="button" data-chart="trace-chart" data-filename="fmr-field-sweep">Save PNG</button>
+            <div class="chart-actions">
+              <button id="save-trace-button" class="download-button" type="button" data-chart="trace-chart" data-filename="fmr-field-sweep">Save PNG</button>
+              <button id="save-trace-csv" class="download-button" type="button" data-export="trace">Save CSV</button>
+            </div>
           </div>
           <div id="trace-chart" class="chart trace-chart" aria-label="Selected lock-in field sweep"></div>
         </article>

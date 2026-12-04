@@ -57,8 +57,9 @@ def _cell(value: object) -> str:
 
 def _comment(value: object) -> str:
     """Format one header value and keep it on one line, whatever a filename holds."""
-    text = "" if value is None else repr(value) if isinstance(value, float) else str(value)
-    return " ".join(text.split())
+    if isinstance(value, bool | int | float) or value is None:
+        return _cell(value)
+    return " ".join(str(value).split())
 
 
 def _write_csv(
